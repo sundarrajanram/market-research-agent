@@ -24,23 +24,51 @@ def account_labels(account):
             for source in (account, account.get("meta") or {}) for k in fields}
 
 
-def select_investing(accounts):
+def get_positions(api, account, user_id, user_secret):
+    from datetime import datetime, timezone, timedelta
+    sync = (account.get("sync_status") or {}).get("holdings") or {}
+    stamp = sync.get("last_successful_sync")
+    if not stamp:
+        raise ValueError("Missing holdings timestamp")
+    synced = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    print(f"Individual Robinhood holdings synced {synced.isoformat()}")
+    if datetime.now(timezone.utc) - synced > timedelta(hours=36):
+        raise ValueError("Stale account")
+    rows = api.get_user_account_positions(
+        user_id=user_id, user_secret=user_secret, account_id=account["id"]
+    ).body
+    holdings = []
+    for row in rows:
+        units = float(row["units"])
+        if units < 0:
+            raise ValueError("Unexpected short position")
+        if units > 0:
+            symbol = row["symbol"]["symbol"]["symbol"]
+            holdings.append({"symbol": symbol.replace(".", "-"), "shares": units})
+    return holdings
+
+
+def select_investing(accounts, api, user_id, user_secret):
+    import hashlib
     eligible = [a for a in accounts if is_individual(a)]
-    matches = []
-    other = []
+    if len(eligible) != 2 or len({a["id"] for a in eligible}) != 2:
+        return None
+    funded = []
     for account in eligible:
-        labels = account_labels(account)
-        if any(re.search(r"\bmcp\b", label) for label in labels):
-            continue
-        other.append(account)
-        if any(re.fullmatch(r"(?:(?:robinhood|individual|brokerage)[ \-:()]+)*investing[ )]*", label)
-               for label in labels):
-            matches.append(account)
-    if len(matches) == 1:
-        print("Matched requested brokerage nickname")
-        return matches[0]
-    print(f"Account selection ambiguous: {len(matches)} nickname matches, {len(other)} candidates")
-    return None
+        holdings = get_positions(api, account, user_id, user_secret)
+        if holdings:
+            if any(re.search(r"\bmcp\b", label) for label in account_labels(account)):
+                return None
+            funded.append((account, holdings))
+        elif "investing" in account_labels(account):
+            return None
+    if len(funded) != 1:
+        print("Expected exactly one populated account")
+        return None
+    account, holdings = funded[0]
+    tag = hashlib.sha256(("portfolio-selector-v1:" + str(account["id"])).encode()).hexdigest()
+    print("Unique populated account selector", tag)
+    return holdings
 
 
 def load_portfolio_from_snaptrade():
@@ -65,43 +93,7 @@ def load_portfolio_from_snaptrade():
             user_secret=user_secret,
         )
 
-        account = select_investing(accounts.body)
-        if account is None:
-            return None
-        account_id = account["id"]
-        sync = (account.get("sync_status") or {}).get("holdings") or {}
-        stamp = sync.get("last_successful_sync")
-        if not stamp:
-            print("No verified holdings sync timestamp")
-            return None
-        from datetime import datetime, timezone, timedelta
-        synced = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-        print(f"Individual Robinhood holdings synced {synced.isoformat()}")
-        if datetime.now(timezone.utc) - synced > timedelta(hours=36):
-            print("SnapTrade holdings are over 36 hours old. Check connection.")
-            return None
-
-        # Get positions
-        positions = snaptrade.account_information.get_user_account_positions(
-            user_id=user_id,
-            user_secret=user_secret,
-            account_id=account_id,
-        )
-
-        holdings = []
-        for pos in positions.body:
-            symbol = pos["symbol"]["symbol"]["symbol"]
-            units = pos.get("units", 0)
-            if units and float(units) > 0:
-                # Snaptrade uses MOG.A format, yfinance uses MOG-A
-                symbol = symbol.replace(".", "-")
-                holdings.append({
-                    "symbol": symbol,
-                    "shares": float(units),
-                })
-
-        return holdings
-
+        return select_investing(accounts.body, snaptrade.account_information, user_id, user_secret)
     except Exception as e:
         print(f"    SnapTrade request failed: {type(e).__name__}")
         return None
