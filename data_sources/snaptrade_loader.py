@@ -50,25 +50,20 @@ def get_positions(api, account, user_id, user_secret):
 
 def select_investing(accounts, api, user_id, user_secret):
     import hashlib
-    eligible = [a for a in accounts if is_individual(a)]
-    if len(eligible) != 2 or len({a["id"] for a in eligible}) != 2:
+    # Fingerprint of the SnapTrade account identified when MCP had no positions.
+    # Do not switch accounts when holdings change or a connection is replaced.
+    expected = "740633bbb76b3d8a043ab97e137a32478e1eb111493017483f3117b008a91e7c"
+    matches = []
+    for account in accounts:
+        if not is_individual(account):
+            continue
+        tag = hashlib.sha256(("portfolio-selector-v1:" + str(account["id"])).encode()).hexdigest()
+        if tag == expected and not any(re.search(r"\bmcp\b", label) for label in account_labels(account)):
+            matches.append(account)
+    if len(matches) != 1:
+        print("Configured individual brokerage account unavailable")
         return None
-    funded = []
-    for account in eligible:
-        holdings = get_positions(api, account, user_id, user_secret)
-        if holdings:
-            if any(re.search(r"\bmcp\b", label) for label in account_labels(account)):
-                return None
-            funded.append((account, holdings))
-        elif "investing" in account_labels(account):
-            return None
-    if len(funded) != 1:
-        print("Expected exactly one populated account")
-        return None
-    account, holdings = funded[0]
-    tag = hashlib.sha256(("portfolio-selector-v1:" + str(account["id"])).encode()).hexdigest()
-    print("Unique populated account selector", tag)
-    return holdings
+    return get_positions(api, matches[0], user_id, user_secret)
 
 
 def load_portfolio_from_snaptrade():
