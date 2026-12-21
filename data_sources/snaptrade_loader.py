@@ -18,6 +18,31 @@ def is_individual(account):
             and "individual" in words and not words.intersection(exclude))
 
 
+def account_labels(account):
+    fields = ("name", "display_name", "nickname", "account_name", "account_nickname")
+    return {str(source.get(k) or "").strip().casefold()
+            for source in (account, account.get("meta") or {}) for k in fields}
+
+
+def select_investing(accounts):
+    eligible = [a for a in accounts if is_individual(a)]
+    matches = []
+    other = []
+    for account in eligible:
+        labels = account_labels(account)
+        if any(re.search(r"\bmcp\b", label) for label in labels):
+            continue
+        other.append(account)
+        if any(re.fullmatch(r"(?:(?:robinhood|individual|brokerage)[ \-:()]+)*investing[ )]*", label)
+               for label in labels):
+            matches.append(account)
+    if len(matches) == 1:
+        print("Matched requested brokerage nickname")
+        return matches[0]
+    print(f"Account selection ambiguous: {len(matches)} nickname matches, {len(other)} candidates")
+    return None
+
+
 def load_portfolio_from_snaptrade():
     """Pull current holdings from Robinhood via Snaptrade."""
     client_id = os.getenv("SNAPTRADE_CLIENT_ID")
@@ -40,11 +65,9 @@ def load_portfolio_from_snaptrade():
             user_secret=user_secret,
         )
 
-        eligible = [a for a in accounts.body if is_individual(a)]
-        if len(eligible) != 1:
-            print(f"Expected one individual Robinhood account, found {len(eligible)}")
+        account = select_investing(accounts.body)
+        if account is None:
             return None
-        account = eligible[0]
         account_id = account["id"]
         sync = (account.get("sync_status") or {}).get("holdings") or {}
         stamp = sync.get("last_successful_sync")
