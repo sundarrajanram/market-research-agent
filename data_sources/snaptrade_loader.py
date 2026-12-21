@@ -1,6 +1,21 @@
 """Load portfolio from Robinhood via Snaptrade API."""
 import os
+import re
 from snaptrade_client import SnapTrade
+
+
+def is_individual(account):
+    meta = account.get("meta") or {}
+    labels = [account.get(k) for k in ("name", "display_name", "raw_type", "registration_type")]
+    labels.extend(meta.get(k) for k in ("type", "account_type", "registration_type"))
+    words = set(re.findall("[a-z]+", " ".join(str(x) for x in labels if x).lower()))
+    exclude = {"ira", "roth", "retirement", "traditional", "joint", "custodial",
+               "trust", "crypto", "digitalasset", "managed", "strategies", "rollover", "sep"}
+    return ("robinhood" in str(account.get("institution_name", "")).lower()
+            and not account.get("is_paper")
+            and str(account.get("status", "")).lower() not in {"closed", "inactive"}
+            and str(account.get("account_category", "")).upper() not in {"DEPOSIT", "LOC"}
+            and "individual" in words and not words.intersection(exclude))
 
 
 def load_portfolio_from_snaptrade():
@@ -25,11 +40,9 @@ def load_portfolio_from_snaptrade():
             user_secret=user_secret,
         )
 
-        eligible = [a for a in accounts.body
-                    if "robinhood" in str(a.get("institution_name", "")).lower()
-                    and (a.get("meta") or {}).get("type") != "DIGITALASSET"]
+        eligible = [a for a in accounts.body if is_individual(a)]
         if len(eligible) != 1:
-            print(f"Expected one Robinhood investment account, found {len(eligible)}")
+            print(f"Expected one individual Robinhood account, found {len(eligible)}")
             return None
         account = eligible[0]
         account_id = account["id"]
@@ -40,7 +53,7 @@ def load_portfolio_from_snaptrade():
             return None
         from datetime import datetime, timezone, timedelta
         synced = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-        print(f"Robinhood holdings synced {synced.isoformat()}")
+        print(f"Individual Robinhood holdings synced {synced.isoformat()}")
         if datetime.now(timezone.utc) - synced > timedelta(hours=36):
             print("SnapTrade holdings are over 36 hours old. Check connection.")
             return None
