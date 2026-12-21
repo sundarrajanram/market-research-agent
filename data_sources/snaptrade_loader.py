@@ -25,15 +25,24 @@ def load_portfolio_from_snaptrade():
             user_secret=user_secret,
         )
 
-        # Find the Individual (non-crypto) account
-        account_id = None
-        for account in accounts.body:
-            if account.get("meta", {}).get("type") != "DIGITALASSET":
-                account_id = account["id"]
-                break
-
-        if not account_id:
-            print("    No investment account found in Snaptrade")
+        eligible = [a for a in accounts.body
+                    if "robinhood" in str(a.get("institution_name", "")).lower()
+                    and (a.get("meta") or {}).get("type") != "DIGITALASSET"]
+        if len(eligible) != 1:
+            print(f"Expected one Robinhood investment account, found {len(eligible)}")
+            return None
+        account = eligible[0]
+        account_id = account["id"]
+        sync = (account.get("sync_status") or {}).get("holdings") or {}
+        stamp = sync.get("last_successful_sync")
+        if not stamp:
+            print("No verified holdings sync timestamp")
+            return None
+        from datetime import datetime, timezone, timedelta
+        synced = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        print(f"Robinhood holdings synced {synced.isoformat()}")
+        if datetime.now(timezone.utc) - synced > timedelta(hours=36):
+            print("SnapTrade holdings are over 36 hours old. Check connection.")
             return None
 
         # Get positions
@@ -58,5 +67,5 @@ def load_portfolio_from_snaptrade():
         return holdings
 
     except Exception as e:
-        print(f"    Snaptrade error: {e}")
+        print(f"    SnapTrade request failed: {type(e).__name__}")
         return None
